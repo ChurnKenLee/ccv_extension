@@ -1,0 +1,15 @@
+name = "ccv_proof_leanstral"
+version = "0.1.0"
+defaultTargets = ["ccv_proof_leanstral"]
+
+[[require]]
+name = "mathlib"
+scope = "leanprover-community"
+rev = "v4.29.1"
+
+[[lean_lib]]
+name = "CcvProofLeanstral"
+
+[[lean_exe]]
+name = "ccv_proof_leanstral"
+root = "Main"
