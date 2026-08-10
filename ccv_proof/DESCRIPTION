@@ -1,0 +1,19 @@
+Package: ccvproof
+Type: Package
+Title: Instrumental-Variables Covariance Sandwiches for 'fixest'
+Version: 0.1.0
+Authors@R: person("CCV Proof", "Contributors", role = c("aut", "cre"),
+    email = "maintainer@example.com")
+Description: Computes finite-sample two-stage least-squares design matrices and
+    covariance sandwiches from instrumental-variables models estimated by
+    'fixest'.  The implementation exposes the projected-regressor algebra used
+    by the accompanying Lean formalization and supports heteroskedastic,
+    homoskedastic, and one-way cluster covariance estimators.
+License: MIT + file LICENSE
+Encoding: UTF-8
+Depends: R (>= 4.1.0)
+Imports:
+    fixest (>= 0.13.0)
+Suggests:
+    testthat (>= 3.0.0)
+Config/testthat/edition: 3

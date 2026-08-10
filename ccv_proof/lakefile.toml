@@ -1,0 +1,24 @@
+name = "example"
+version = "0.1.0"
+defaultTargets = ["Example", "ContinuousCCV", "PanelIVCCV"]
+
+[[require]]
+name = "mathlib"
+scope = "leanprover-community"
+rev = "v4.32.0"
+
+[[lean_lib]]
+name = "Example"
+
+[[lean_lib]]
+name = "ContinuousCCV"
+srcDir = "Lean"
+
+[[lean_lib]]
+name = "PanelIVCCV"
+srcDir = "Lean"
+
+# Keep the demo executable opt-in so `lake build` checks the proof libraries only.
+[[lean_exe]]
+name = "example"
+root = "Main"

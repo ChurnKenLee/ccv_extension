@@ -1,0 +1,15 @@
+approval_policy = "never"
+sandbox_mode = "workspace-write"
+
+command = "bash"
+args = ["scripts/run_leanstral_mcp.sh"]
+tool_timeout_sec = 4000
+
+[mcp_servers.leanstral]
+command = "uv"
+args = ["run", "--script", "scripts/leanstral_mcp.py"]
+cwd = "."
+env_vars = ["MISTRAL_API_KEY"]
+startup_timeout_sec = 120
+tool_timeout_sec = 14400
+default_tools_approval_mode = "prompt"

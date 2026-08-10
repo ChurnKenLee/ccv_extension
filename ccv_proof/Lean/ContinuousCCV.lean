@@ -12,8 +12,15 @@ This file formalizes the algebraic core of the LaTeX note:
   within-cluster cross-products.
 * The binary fixed-effect reduction: for a 0/1 treatment, the residualized
   within-cluster second moment is `Wbar * (1 - Wbar)`.
+* The AAIW finite-cluster moment ratio, convex-combination weight, its bounds,
+  and propagation of the binary reduction through the complete weighting chain.
 * The location-scale fourth-moment scaling calculation.
 * A design-covariance sandwich estimator for arbitrary real-valued treatments.
+* A finite-sample instrumental-variables/2SLS score identity and covariance
+  sandwich, including its expanded instrument-space form and an exact
+  state-dependent stochastic-first-stage normalization.
+* Strong-law consistency of the covariance-kernel estimator under both generic
+  iid assignment-vector assumptions and an explicit Bernoulli product design.
 * Mathlib-based asymptotic studentization and interval coverage for the feasible
   design-covariance standard error, conditional on a design-studentized CLT and
   consistency of the estimated residual/covariance inputs.
@@ -255,6 +262,294 @@ theorem omegaResidualFin_bool_eq_mean_mul_one_sub_mean
   cases W i <;> simp
 
 end BinaryReduction
+
+/-! ## 3b. AAIW weight: finite cluster mean, second moment, moment ratio, and lambda -/
+
+namespace AAIWWeight
+
+variable {G : Type _} [Fintype G]
+
+/-- Finite-cluster mean: average of Omega over G. -/
+def meanOmega (Omega : G → ℝ) : ℝ :=
+  (∑ i : G, Omega i) / (Fintype.card G : ℝ)
+
+/-- Finite-cluster second moment: average of Omega^2 over G. -/
+def secondMomentOmega (Omega : G → ℝ) : ℝ :=
+  (∑ i : G, (Omega i) ^ 2) / (Fintype.card G : ℝ)
+
+/-- Moment ratio: (meanOmega)^2 / secondMomentOmega.
+Defined as 0 when secondMomentOmega = 0 to avoid division by zero.
+This is the reciprocal of the treatment-moment ratio: the ratio of the squared mean
+to the second moment. -/
+def momentRatio (Omega : G → ℝ) : ℝ :=
+  let s2 := secondMomentOmega Omega
+  if s2 = 0 then 0 else (meanOmega Omega) ^ 2 / s2
+
+/-- Lambda parameter: lambda(q) = 1 - q * momentRatio(Omega).
+For q = 1 this has the standard AAIW/CICW weight form. For q = 0 we recover
+lambda = 1, the pure cluster-robust component. -/
+def lambdaAAIW (Omega : G → ℝ) (q : ℝ) : ℝ :=
+  1 - q * momentRatio Omega
+
+/-- Combined variance expression: lambda * cluster + (1-lambda) * robust.
+This is the AAIW/CICW weighting form. The orientation is:
+lambda weights the cluster (within-cluster second moment) component,
+(1-lambda) weights the robust (sandwich) component. -/
+def combinedVariance (Omega : G → ℝ) (q robust cluster : ℝ) : ℝ :=
+  lambdaAAIW Omega q * cluster + (1 - lambdaAAIW Omega q) * robust
+
+/-- Cauchy-Schwarz inequality for finite sums: (∑ a_i * b_i)^2 ≤ (∑ a_i^2) * (∑ b_i^2). -/
+lemma cauchy_schwarz_finset (a b : G → ℝ) :
+    (∑ i : G, a i * b i) ^ 2 ≤ (∑ i : G, a i ^ 2) * (∑ i : G, b i ^ 2) := by
+  classical
+  have h := Finset.sum_mul_sq_le_sq_mul_sq (Finset.univ : Finset G) a b
+  simpa using h
+
+/-- Finite Cauchy/mean-square inequality: (E[Omega])^2 ≤ E[Omega^2].
+Equality holds iff Omega is constant (a.s.). -/
+theorem meanOmega_sq_le_secondMomentOmega (Omega : G → ℝ) :
+    (meanOmega Omega) ^ 2 ≤ secondMomentOmega Omega := by
+  classical
+  unfold meanOmega secondMomentOmega
+  by_cases hcard : (Fintype.card G : ℝ) = 0
+  · simp [hcard]
+  · have hcs := cauchy_schwarz_finset Omega (fun _ => (1 : ℝ))
+    have h_sq_one : (∑ i : G, (1 : ℝ) ^ 2) = (Fintype.card G : ℝ) := by simp
+    rw [h_sq_one] at hcs
+    -- hcs: (∑ Omega_i * 1)^2 ≤ (∑ Omega_i^2) * card
+    -- Simplify: (∑ Omega_i)^2 ≤ (∑ Omega_i^2) * card
+    have hcs' : (∑ i : G, Omega i) ^ 2 ≤ (∑ i : G, Omega i ^ 2) * (Fintype.card G : ℝ) := by
+      simpa [mul_one] using hcs
+    -- Goal: ((∑ Omega)/card)^2 ≤ (∑ Omega^2)/card
+    -- Multiply both sides by card^2 > 0:
+    -- (∑ Omega)^2 ≤ (∑ Omega^2) * card, which is exactly hcs'
+    field_simp [hcard]
+    nlinarith
+
+/-- Under 0 < secondMomentOmega, the moment ratio lies in [0, 1].
+This is the reciprocal of the treatment-moment ratio. -/
+theorem momentRatio_mem_Icc (Omega : G → ℝ) (hpos : 0 < secondMomentOmega Omega) :
+    momentRatio Omega ∈ Set.Icc (0 : ℝ) 1 := by
+  unfold momentRatio
+  simp [hpos.ne']
+  have h_nonneg_sq : 0 ≤ (meanOmega Omega) ^ 2 := sq_nonneg _
+  have h_ratio_nonneg : 0 ≤ (meanOmega Omega) ^ 2 / secondMomentOmega Omega :=
+    div_nonneg h_nonneg_sq (by linarith)
+  have h_ratio_le_one : (meanOmega Omega) ^ 2 / secondMomentOmega Omega ≤ 1 := by
+    refine (div_le_one ?_).mpr (meanOmega_sq_le_secondMomentOmega Omega)
+    exact hpos
+  exact ⟨h_ratio_nonneg, h_ratio_le_one⟩
+
+/-- Under 0 < secondMomentOmega, lambda(q) lies in [0, 1] for q ∈ [0, 1]. -/
+theorem lambdaAAIW_mem_Icc (Omega : G → ℝ) (hpos : 0 < secondMomentOmega Omega) (q : ℝ)
+    (hq : q ∈ Set.Icc (0 : ℝ) 1) : lambdaAAIW Omega q ∈ Set.Icc (0 : ℝ) 1 := by
+  rcases hq with ⟨hq0, hq1⟩
+  unfold lambdaAAIW
+  have h_ratio_mem := momentRatio_mem_Icc Omega hpos
+  rcases h_ratio_mem with ⟨hr0, hr1⟩
+  have h_term_nonneg : 0 ≤ q * momentRatio Omega := mul_nonneg hq0 hr0
+  have h_term_le_one : q * momentRatio Omega ≤ 1 := by
+    nlinarith
+  constructor
+  · linarith
+  · linarith
+
+/-- Pointwise equality of Omega functions implies equality of all AAIW quantities. -/
+theorem pointwise_invariance_mean (Omega1 Omega2 : G → ℝ) (h : ∀ i, Omega1 i = Omega2 i) :
+    meanOmega Omega1 = meanOmega Omega2 := by
+  unfold meanOmega
+  congr 1
+  apply Finset.sum_congr rfl
+  intro i _hi
+  rw [h i]
+
+/-- Pointwise equality of Omega functions implies equality of second moments. -/
+theorem pointwise_invariance_secondMomentOmega (Omega1 Omega2 : G → ℝ) (h : ∀ i, Omega1 i = Omega2 i) :
+    secondMomentOmega Omega1 = secondMomentOmega Omega2 := by
+  unfold secondMomentOmega
+  congr 1
+  apply Finset.sum_congr rfl
+  intro i _hi
+  rw [h i]
+
+/-- Pointwise equality of Omega functions implies equality of moment ratios. -/
+theorem pointwise_invariance_momentRatio (Omega1 Omega2 : G → ℝ) (h : ∀ i, Omega1 i = Omega2 i) :
+    momentRatio Omega1 = momentRatio Omega2 := by
+  unfold momentRatio
+  rw [pointwise_invariance_secondMomentOmega Omega1 Omega2 h]
+  rw [pointwise_invariance_mean Omega1 Omega2 h]
+
+/-- Pointwise equality of Omega functions implies equality of lambdas. -/
+theorem pointwise_invariance_lambdaAAIW (Omega1 Omega2 : G → ℝ) (h : ∀ i, Omega1 i = Omega2 i) (q : ℝ) :
+    lambdaAAIW Omega1 q = lambdaAAIW Omega2 q := by
+  unfold lambdaAAIW
+  rw [pointwise_invariance_momentRatio Omega1 Omega2 h]
+
+/-- Pointwise equality of Omega functions implies equality of combined variances. -/
+theorem pointwise_invariance_combinedVariance (Omega1 Omega2 : G → ℝ) (h : ∀ i, Omega1 i = Omega2 i)
+    (q robust cluster : ℝ) :
+    combinedVariance Omega1 q robust cluster = combinedVariance Omega2 q robust cluster := by
+  unfold combinedVariance
+  rw [pointwise_invariance_lambdaAAIW Omega1 Omega2 h q]
+
+/-- Equality of robust/cluster inputs implies equality of combined variance. -/
+theorem combinedVariance_invariance (Omega : G → ℝ) (q : ℝ) (robust1 robust2 cluster1 cluster2 : ℝ)
+    (hr : robust1 = robust2) (hc : cluster1 = cluster2) :
+    combinedVariance Omega q robust1 cluster1 = combinedVariance Omega q robust2 cluster2 := by
+  subst hr; subst hc; rfl
+
+/-- For nonnegative robust and cluster, combinedVariance is nonnegative.
+Requires q ∈ [0,1] and positive second moment for the convex combination weights. -/
+theorem combinedVariance_nonneg (Omega : G → ℝ) (hpos : 0 < secondMomentOmega Omega) (q : ℝ)
+    (hq : q ∈ Set.Icc (0 : ℝ) 1) (robust cluster : ℝ) (h_robust : 0 ≤ robust) (h_cluster : 0 ≤ cluster) :
+    0 ≤ combinedVariance Omega q robust cluster := by
+  unfold combinedVariance lambdaAAIW
+  have h_lambda_mem := lambdaAAIW_mem_Icc Omega hpos q hq
+  rcases h_lambda_mem with ⟨hl0, hl1⟩
+  unfold lambdaAAIW at hl0 hl1
+  have h_ratio_mem := momentRatio_mem_Icc Omega hpos
+  rcases h_ratio_mem with ⟨hr0, hr1⟩
+  have hq0 : 0 ≤ q := hq.1
+  have h_beta_nonneg : 0 ≤ q * momentRatio Omega := mul_nonneg hq0 hr0
+  nlinarith
+
+/-- combinedVariance lies between min(robust, cluster) and max(robust, cluster)
+when robust, cluster ≥ 0 and lambda ∈ [0,1]. -/
+theorem combinedVariance_between_min_max (Omega : G → ℝ) (hpos : 0 < secondMomentOmega Omega) (q : ℝ)
+    (hq : q ∈ Set.Icc (0 : ℝ) 1) (robust cluster : ℝ) :
+    min robust cluster ≤ combinedVariance Omega q robust cluster ∧
+    combinedVariance Omega q robust cluster ≤ max robust cluster := by
+  unfold combinedVariance lambdaAAIW
+  have h_lambda_mem := lambdaAAIW_mem_Icc Omega hpos q hq
+  rcases h_lambda_mem with ⟨hl0, hl1⟩
+  have h_ratio_mem := momentRatio_mem_Icc Omega hpos
+  rcases h_ratio_mem with ⟨hr0, hr1⟩
+  have hq0 : 0 ≤ q := hq.1
+  have h_alpha_nonneg : 0 ≤ 1 - q * momentRatio Omega := hl0
+  have h_beta_nonneg : 0 ≤ q * momentRatio Omega := mul_nonneg hq0 hr0
+  by_cases hle : cluster ≤ robust
+  · have h_min : min robust cluster = cluster := min_eq_right hle
+    have h_max : max robust cluster = robust := max_eq_left hle
+    have h_lower : cluster ≤ (1 - q * momentRatio Omega) * cluster + (q * momentRatio Omega) * robust := by
+      have : (1 - q * momentRatio Omega) * cluster + (q * momentRatio Omega) * robust - cluster =
+        (q * momentRatio Omega) * (robust - cluster) := by ring
+      have h_nonneg : 0 ≤ (q * momentRatio Omega) * (robust - cluster) :=
+        mul_nonneg h_beta_nonneg (by linarith)
+      linarith
+    have h_upper : (1 - q * momentRatio Omega) * cluster + (q * momentRatio Omega) * robust ≤ robust := by
+      have : robust - ((1 - q * momentRatio Omega) * cluster + (q * momentRatio Omega) * robust) =
+        (1 - q * momentRatio Omega) * (robust - cluster) := by ring
+      have h_nonneg : 0 ≤ (1 - q * momentRatio Omega) * (robust - cluster) :=
+        mul_nonneg h_alpha_nonneg (by linarith)
+      linarith
+    have h_simp : (1 - (1 - q * momentRatio Omega)) = q * momentRatio Omega := by ring
+    simpa [h_simp, h_min, h_max] using ⟨h_lower, h_upper⟩
+  · have hle' : robust ≤ cluster := by linarith
+    have h_min : min robust cluster = robust := min_eq_left hle'
+    have h_max : max robust cluster = cluster := max_eq_right hle'
+    have h_lower : robust ≤ (1 - q * momentRatio Omega) * cluster + (q * momentRatio Omega) * robust := by
+      have : (1 - q * momentRatio Omega) * cluster + (q * momentRatio Omega) * robust - robust =
+        (1 - q * momentRatio Omega) * (cluster - robust) := by ring
+      have h_nonneg : 0 ≤ (1 - q * momentRatio Omega) * (cluster - robust) :=
+        mul_nonneg h_alpha_nonneg (by linarith)
+      linarith
+    have h_upper : (1 - q * momentRatio Omega) * cluster + (q * momentRatio Omega) * robust ≤ cluster := by
+      have : cluster - ((1 - q * momentRatio Omega) * cluster + (q * momentRatio Omega) * robust) =
+        (q * momentRatio Omega) * (cluster - robust) := by ring
+      have h_nonneg : 0 ≤ (q * momentRatio Omega) * (cluster - robust) :=
+        mul_nonneg h_beta_nonneg (by linarith)
+      linarith
+    have h_simp : (1 - (1 - q * momentRatio Omega)) = q * momentRatio Omega := by ring
+    simpa [h_simp, h_min, h_max] using ⟨h_lower, h_upper⟩
+
+/-! ### Binary bridge -/
+
+section BinaryBridge
+
+variable {G : Type _} [Fintype G] [DecidableEq G]
+variable {n : G → ℕ} [∀ g, NeZero (n g)]
+variable (W : ∀ g, Fin (n g) → Bool)
+
+/-- Continuous cluster variation: the within-cluster second moment after demeaning,
+computed using `BinaryReduction.omegaResidualFin` on the real indicator of `W`. -/
+def continuousClusterVariation (g : G) : ℝ :=
+  BinaryReduction.omegaResidualFin (fun i : Fin (n g) => if W g i then (1 : ℝ) else 0)
+
+/-- Binary cluster variation: `Wbar * (1 - Wbar)` computed from the real indicator of `W`. -/
+def binaryClusterVariation (g : G) : ℝ :=
+  BinaryReduction.meanFin (fun i : Fin (n g) => if W g i then (1 : ℝ) else 0) *
+  (1 - BinaryReduction.meanFin (fun i : Fin (n g) => if W g i then (1 : ℝ) else 0))
+
+/-- For binary treatments, the continuous (demeaned) and binary
+`Wbar*(1-Wbar)` formulas for within-cluster variation coincide pointwise.
+This is the key bridge lemma. -/
+theorem continuous_eq_binary_cluster_variation (g : G) :
+    continuousClusterVariation W g = binaryClusterVariation W g := by
+  unfold continuousClusterVariation binaryClusterVariation
+  apply BinaryReduction.omegaResidualFin_bool_eq_mean_mul_one_sub_mean
+
+/-- The pointwise binary bridge as an equality of cluster-variation vectors. -/
+theorem continuous_eq_binary_cluster_variation_fun :
+    continuousClusterVariation W = binaryClusterVariation W := by
+  funext g
+  exact continuous_eq_binary_cluster_variation W g
+
+/-- The continuous and binary formulas have the same finite-cluster mean. -/
+theorem binary_bridge_mean :
+    meanOmega (continuousClusterVariation W) =
+      meanOmega (binaryClusterVariation W) := by
+  apply pointwise_invariance_mean
+  exact continuous_eq_binary_cluster_variation W
+
+/-- The continuous and binary formulas have the same finite-cluster second moment. -/
+theorem binary_bridge_secondMomentOmega :
+    secondMomentOmega (continuousClusterVariation W) =
+      secondMomentOmega (binaryClusterVariation W) := by
+  apply pointwise_invariance_secondMomentOmega
+  exact continuous_eq_binary_cluster_variation W
+
+/-- The continuous and binary formulas have the same AAIW moment ratio. -/
+theorem binary_bridge_momentRatio :
+    momentRatio (continuousClusterVariation W) =
+      momentRatio (binaryClusterVariation W) := by
+  apply pointwise_invariance_momentRatio
+  exact continuous_eq_binary_cluster_variation W
+
+/-- The continuous and binary formulas produce the same AAIW weight. -/
+theorem binary_bridge_lambdaAAIW (q : ℝ) :
+    lambdaAAIW (continuousClusterVariation W) q =
+      lambdaAAIW (binaryClusterVariation W) q := by
+  apply pointwise_invariance_lambdaAAIW
+  exact continuous_eq_binary_cluster_variation W
+
+/-- The continuous and binary formulas produce the same combined variance. -/
+theorem binary_bridge_combinedVariance (q robust cluster : ℝ) :
+    combinedVariance (continuousClusterVariation W) q robust cluster =
+      combinedVariance (binaryClusterVariation W) q robust cluster := by
+  apply pointwise_invariance_combinedVariance
+  exact continuous_eq_binary_cluster_variation W
+
+/-- All quantities in the AAIW weighting chain agree after binary reduction. -/
+theorem binary_bridge_all (q robust cluster : ℝ) :
+    meanOmega (continuousClusterVariation W) =
+        meanOmega (binaryClusterVariation W) ∧
+      secondMomentOmega (continuousClusterVariation W) =
+        secondMomentOmega (binaryClusterVariation W) ∧
+      momentRatio (continuousClusterVariation W) =
+        momentRatio (binaryClusterVariation W) ∧
+      lambdaAAIW (continuousClusterVariation W) q =
+        lambdaAAIW (binaryClusterVariation W) q ∧
+      combinedVariance (continuousClusterVariation W) q robust cluster =
+        combinedVariance (binaryClusterVariation W) q robust cluster := by
+  exact ⟨binary_bridge_mean W,
+    binary_bridge_secondMomentOmega W,
+    binary_bridge_momentRatio W,
+    binary_bridge_lambdaAAIW W q,
+    binary_bridge_combinedVariance W q robust cluster⟩
+
+end BinaryBridge
+
+end AAIWWeight
 
 /-! ## 4. Location-scale higher-moment calculation -/
 
@@ -1313,6 +1608,600 @@ theorem gmmSandwich_nonneg
 
 end MatrixSandwich
 
+namespace InstrumentalVariables
+
+variable {α K : Type _} [Fintype α] [Fintype K]
+
+/-- Instrument cross-moment `Z' x`. -/
+def instrumentMoment (Z : α → K → ℝ) (x : α → ℝ) (k : K) : ℝ :=
+  ∑ i : α, Z i k * x i
+
+/-- Instrument Gram matrix `Z' Z`. -/
+def instrumentGram (Z : α → K → ℝ) (k l : K) : ℝ :=
+  ∑ i : α, Z i k * Z i l
+
+/-- Kernel form of `P_Z = Z W Z'`; `W` is intended to be `(Z'Z)⁻¹`. -/
+def projectionKernel
+    (Z : α → K → ℝ) (W : K → K → ℝ) (i j : α) : ℝ :=
+  ∑ k : K, ∑ l : K, Z i k * W k l * Z j l
+
+/-- A linear combination of the columns of the instrument matrix. -/
+def instrumentLinearCombination
+    (Z : α → K → ℝ) (v : K → ℝ) (i : α) : ℝ :=
+  ∑ k : K, Z i k * v k
+
+/-- Fitted treatment `P_Z D = Z W Z'D`. -/
+def projectedTreatment
+    (Z : α → K → ℝ) (W : K → K → ℝ) (D : α → ℝ) : α → ℝ :=
+  instrumentLinearCombination Z
+    (VectorTreatment.matVec W (instrumentMoment Z D))
+
+/-- The scalar 2SLS denominator `D' P_Z D`. -/
+def denom
+    (Z : α → K → ℝ) (W : K → K → ℝ) (D : α → ℝ) : ℝ :=
+  ∑ i : α, projectedTreatment Z W D i * D i
+
+/-- The scalar 2SLS coefficient `((P_Z D)'Y) / (D'P_ZD)`. -/
+def betaHat
+    (Z : α → K → ℝ) (W : K → K → ℝ)
+    (D Y : α → ℝ) : ℝ :=
+  (∑ i : α, projectedTreatment Z W D i * Y i) / denom Z W D
+
+/-- The 2SLS structural-error score `(P_ZD)'u`. -/
+def score
+    (Z : α → K → ℝ) (W : K → K → ℝ)
+    (D u : α → ℝ) : ℝ :=
+  ∑ i : α, projectedTreatment Z W D i * u i
+
+/-- Instrument-space form of the 2SLS score. -/
+def weightedInstrumentScore
+    (Z : α → K → ℝ) (W : K → K → ℝ)
+    (D u : α → ℝ) : ℝ :=
+  ∑ k : K,
+    VectorTreatment.matVec W (instrumentMoment Z D) k *
+      instrumentMoment Z u k
+
+lemma sum_three_rotate
+    {A B C : Type _} [Fintype A] [Fintype B] [Fintype C]
+    (f : A → B → C → ℝ) :
+    (∑ a : A, ∑ b : B, ∑ c : C, f a b c) =
+      ∑ c : C, ∑ a : A, ∑ b : B, f a b c := by
+  classical
+  calc
+    (∑ a : A, ∑ b : B, ∑ c : C, f a b c)
+        = ∑ a : A, ∑ c : C, ∑ b : B, f a b c := by
+            apply Finset.sum_congr rfl
+            intro a _ha
+            rw [Finset.sum_comm]
+    _ = ∑ c : C, ∑ a : A, ∑ b : B, f a b c := by
+            rw [Finset.sum_comm]
+
+lemma sum_four_rotate
+    {A B C D : Type _}
+    [Fintype A] [Fintype B] [Fintype C] [Fintype D]
+    (f : A → B → C → D → ℝ) :
+    (∑ a : A, ∑ b : B, ∑ c : C, ∑ d : D, f a b c d) =
+      ∑ c : C, ∑ d : D, ∑ a : A, ∑ b : B, f a b c d := by
+  classical
+  calc
+    (∑ a : A, ∑ b : B, ∑ c : C, ∑ d : D, f a b c d)
+        = ∑ a : A, ∑ c : C, ∑ b : B, ∑ d : D, f a b c d := by
+            apply Finset.sum_congr rfl
+            intro a _ha
+            rw [Finset.sum_comm]
+    _ = ∑ c : C, ∑ a : A, ∑ b : B, ∑ d : D, f a b c d := by
+            rw [Finset.sum_comm]
+    _ = ∑ c : C, ∑ a : A, ∑ d : D, ∑ b : B, f a b c d := by
+            apply Finset.sum_congr rfl
+            intro c _hc
+            apply Finset.sum_congr rfl
+            intro a _ha
+            rw [Finset.sum_comm]
+    _ = ∑ c : C, ∑ d : D, ∑ a : A, ∑ b : B, f a b c d := by
+            apply Finset.sum_congr rfl
+            intro c _hc
+            rw [Finset.sum_comm]
+
+/-- The fitted treatment is multiplication by the explicit `P_Z` kernel. -/
+theorem projectedTreatment_eq_projectionKernel_mul
+    (Z : α → K → ℝ) (W : K → K → ℝ) (D : α → ℝ) (i : α) :
+    projectedTreatment Z W D i =
+      ∑ j : α, projectionKernel Z W i j * D j := by
+  classical
+  unfold projectedTreatment instrumentLinearCombination VectorTreatment.matVec
+    instrumentMoment projectionKernel
+  calc
+    (∑ k : K, Z i k * ∑ l : K, W k l * ∑ j : α, Z j l * D j)
+        = ∑ k : K, ∑ l : K, ∑ j : α,
+            Z i k * W k l * Z j l * D j := by
+              apply Finset.sum_congr rfl
+              intro k _hk
+              rw [Finset.mul_sum]
+              apply Finset.sum_congr rfl
+              intro l _hl
+              rw [Finset.mul_sum]
+              rw [Finset.mul_sum]
+              apply Finset.sum_congr rfl
+              intro j _hj
+              ring
+    _ = ∑ j : α, ∑ k : K, ∑ l : K,
+            Z i k * W k l * Z j l * D j := by
+              exact sum_three_rotate
+                (fun k l j => Z i k * W k l * Z j l * D j)
+    _ = ∑ j : α, (∑ k : K, ∑ l : K,
+            Z i k * W k l * Z j l) * D j := by
+              apply Finset.sum_congr rfl
+              intro j _hj
+              rw [Finset.sum_mul]
+              apply Finset.sum_congr rfl
+              intro k _hk
+              rw [Finset.sum_mul]
+
+/-- The observation-space score equals its instrument-moment representation. -/
+theorem score_eq_weightedInstrumentScore
+    (Z : α → K → ℝ) (W : K → K → ℝ) (D u : α → ℝ) :
+    score Z W D u = weightedInstrumentScore Z W D u := by
+  classical
+  unfold score projectedTreatment instrumentLinearCombination
+    weightedInstrumentScore instrumentMoment VectorTreatment.matVec
+  calc
+    (∑ i : α, (∑ k : K, Z i k * ∑ l : K, W k l *
+      ∑ j : α, Z j l * D j) * u i)
+        = ∑ i : α, ∑ k : K,
+            (Z i k * ∑ l : K, W k l * ∑ j : α, Z j l * D j) * u i := by
+              apply Finset.sum_congr rfl
+              intro i _hi
+              rw [Finset.sum_mul]
+    _ = ∑ k : K, ∑ i : α,
+            (Z i k * ∑ l : K, W k l * ∑ j : α, Z j l * D j) * u i := by
+              rw [Finset.sum_comm]
+    _ = ∑ k : K,
+          (∑ l : K, W k l * ∑ j : α, Z j l * D j) *
+            ∑ i : α, Z i k * u i := by
+              apply Finset.sum_congr rfl
+              intro k _hk
+              rw [Finset.mul_sum]
+              apply Finset.sum_congr rfl
+              intro i _hi
+              ring
+
+/--
+Exact finite-sample 2SLS error identity. It needs relevance/nondegeneracy through
+the nonzero denominator, but no exogeneity assumption for the algebra itself.
+-/
+theorem betaHat_error
+    (Z : α → K → ℝ) (W : K → K → ℝ)
+    (D Y u : α → ℝ) (β : ℝ)
+    (hY : ∀ i : α, Y i = D i * β + u i)
+    (hDenom : denom Z W D ≠ 0) :
+    betaHat Z W D Y - β = score Z W D u / denom Z W D := by
+  classical
+  unfold betaHat
+  have hnum :
+      (∑ i : α, projectedTreatment Z W D i * Y i) =
+        β * denom Z W D + score Z W D u := by
+    calc
+      (∑ i : α, projectedTreatment Z W D i * Y i)
+          = ∑ i : α,
+              projectedTreatment Z W D i * (D i * β + u i) := by
+                apply Finset.sum_congr rfl
+                intro i _hi
+                rw [hY i]
+      _ = ∑ i : α,
+            (β * (projectedTreatment Z W D i * D i) +
+              projectedTreatment Z W D i * u i) := by
+                apply Finset.sum_congr rfl
+                intro i _hi
+                ring
+      _ = (∑ i : α, β * (projectedTreatment Z W D i * D i)) +
+            ∑ i : α, projectedTreatment Z W D i * u i := by
+                rw [Finset.sum_add_distrib]
+      _ = β * denom Z W D + score Z W D u := by
+                unfold denom score
+                rw [← Finset.mul_sum]
+  rw [hnum]
+  field_simp [hDenom]
+  ring
+
+/-- Error-covariance meat in instrument coordinates, `Z' Sigma Z`. -/
+def instrumentMeat
+    (Z : α → K → ℝ) (Sigma : α → α → ℝ) (k l : K) : ℝ :=
+  ∑ i : α, ∑ j : α, Z i k * Sigma i j * Z j l
+
+/--
+A quadratic form of an instrument linear combination can be evaluated in
+instrument space using the meat `Z' Sigma Z`.
+-/
+theorem quad_instrumentLinearCombination_eq_instrumentMeat
+    (Z : α → K → ℝ) (v : K → ℝ) (Sigma : α → α → ℝ) :
+    DesignCovariance.quad (instrumentLinearCombination Z v) Sigma =
+      MatrixSandwich.quad (instrumentMeat Z Sigma) v := by
+  classical
+  unfold DesignCovariance.quad instrumentLinearCombination
+    MatrixSandwich.quad instrumentMeat
+  calc
+    (∑ i : α, ∑ j : α,
+      (∑ k : K, Z i k * v k) * Sigma i j * (∑ l : K, Z j l * v l))
+        = ∑ i : α, ∑ j : α, ∑ k : K, ∑ l : K,
+            (Z i k * v k) * Sigma i j * (Z j l * v l) := by
+              apply Finset.sum_congr rfl
+              intro i _hi
+              apply Finset.sum_congr rfl
+              intro j _hj
+              rw [Finset.sum_mul]
+              rw [Finset.sum_mul]
+              apply Finset.sum_congr rfl
+              intro k _hk
+              rw [Finset.mul_sum]
+    _ = ∑ k : K, ∑ l : K, ∑ i : α, ∑ j : α,
+            (Z i k * v k) * Sigma i j * (Z j l * v l) := by
+              exact sum_four_rotate
+                (fun i j k l => (Z i k * v k) * Sigma i j * (Z j l * v l))
+    _ = ∑ k : K, ∑ l : K,
+          v k * (∑ i : α, ∑ j : α, Z i k * Sigma i j * Z j l) * v l := by
+              apply Finset.sum_congr rfl
+              intro k _hk
+              apply Finset.sum_congr rfl
+              intro l _hl
+              simp only [Finset.mul_sum, Finset.sum_mul]
+              apply Finset.sum_congr rfl
+              intro i _hi
+              apply Finset.sum_congr rfl
+              intro j _hj
+              ring
+
+/-- Compact observation-space 2SLS covariance sandwich. -/
+def sandwichVariance
+    (Z : α → K → ℝ) (W : K → K → ℝ)
+    (D : α → ℝ) (Sigma : α → α → ℝ) : ℝ :=
+  DesignCovariance.designVariance
+    (denom Z W D) (projectedTreatment Z W D) Sigma
+
+/-- Instrument-space form of the 2SLS sandwich. -/
+def instrumentSandwich
+    (Z : α → K → ℝ) (W : K → K → ℝ)
+    (D : α → ℝ) (Sigma : α → α → ℝ) : ℝ :=
+  ClusterLevel.scale (denom Z W D) *
+    MatrixSandwich.quad (instrumentMeat Z Sigma)
+      (VectorTreatment.matVec W (instrumentMoment Z D))
+
+/--
+The compact covariance sandwich equals
+`(D'P_ZD)⁻² (W Z'D)' [Z' Sigma Z] (W Z'D)`.
+-/
+theorem sandwichVariance_eq_instrumentSandwich
+    (Z : α → K → ℝ) (W : K → K → ℝ)
+    (D : α → ℝ) (Sigma : α → α → ℝ) :
+    sandwichVariance Z W D Sigma = instrumentSandwich Z W D Sigma := by
+  unfold sandwichVariance instrumentSandwich DesignCovariance.designVariance
+    projectedTreatment
+  rw [quad_instrumentLinearCombination_eq_instrumentMeat]
+
+/-- The row vector `q'W`, represented as a finite function. -/
+def leftWeightedMoment
+    (W : K → K → ℝ) (q : K → ℝ) (l : K) : ℝ :=
+  ∑ k : K, q k * W k l
+
+/--
+Textbook expanded 2SLS sandwich:
+`(D'P_ZD)⁻² D'Z W [Z' Sigma Z] W Z'D`.
+-/
+def expandedSandwich
+    (Z : α → K → ℝ) (W : K → K → ℝ)
+    (D : α → ℝ) (Sigma : α → α → ℝ) : ℝ :=
+  ClusterLevel.scale (denom Z W D) *
+    ∑ k : K, ∑ l : K,
+      leftWeightedMoment W (instrumentMoment Z D) k *
+        instrumentMeat Z Sigma k l *
+        VectorTreatment.matVec W (instrumentMoment Z D) l
+
+theorem leftWeightedMoment_eq_matVec_of_symmetric
+    (W : K → K → ℝ) (q : K → ℝ)
+    (hW : ∀ k l : K, W k l = W l k) :
+    leftWeightedMoment W q = VectorTreatment.matVec W q := by
+  classical
+  funext k
+  unfold leftWeightedMoment VectorTreatment.matVec
+  apply Finset.sum_congr rfl
+  intro l _hl
+  rw [hW l k]
+  ring
+
+/-- For symmetric `W`, the instrument-space and textbook formulas coincide. -/
+theorem instrumentSandwich_eq_expanded_of_symmetric
+    (Z : α → K → ℝ) (W : K → K → ℝ)
+    (D : α → ℝ) (Sigma : α → α → ℝ)
+    (hW : ∀ k l : K, W k l = W l k) :
+    instrumentSandwich Z W D Sigma = expandedSandwich Z W D Sigma := by
+  unfold instrumentSandwich expandedSandwich MatrixSandwich.quad
+  rw [leftWeightedMoment_eq_matVec_of_symmetric W (instrumentMoment Z D) hW]
+
+/--
+For symmetric `W = (Z'Z)⁻¹`, the compact 2SLS sandwich is exactly the standard
+expanded formula.
+-/
+theorem sandwichVariance_eq_expanded_of_symmetric
+    (Z : α → K → ℝ) (W : K → K → ℝ)
+    (D : α → ℝ) (Sigma : α → α → ℝ)
+    (hW : ∀ k l : K, W k l = W l k) :
+    sandwichVariance Z W D Sigma = expandedSandwich Z W D Sigma := by
+  rw [sandwichVariance_eq_instrumentSandwich]
+  exact instrumentSandwich_eq_expanded_of_symmetric Z W D Sigma hW
+
+/-- The instrument-space meat is PSD whenever the observation covariance is. -/
+theorem instrumentMeat_isPSD
+    (Z : α → K → ℝ) (Sigma : α → α → ℝ)
+    (hSigma : DesignCovariance.IsPSD Sigma) :
+    MatrixSandwich.IsPSD (instrumentMeat Z Sigma) := by
+  intro v
+  rw [← quad_instrumentLinearCombination_eq_instrumentMeat]
+  exact hSigma (instrumentLinearCombination Z v)
+
+/-- A PSD structural-error covariance gives a nonnegative 2SLS sandwich. -/
+theorem sandwichVariance_nonneg
+    (Z : α → K → ℝ) (W : K → K → ℝ)
+    (D : α → ℝ) (Sigma : α → α → ℝ)
+    (hSigma : DesignCovariance.IsPSD Sigma) :
+    0 ≤ sandwichVariance Z W D Sigma := by
+  exact DesignCovariance.designVariance_nonneg
+    (denom Z W D) (projectedTreatment Z W D) Sigma hSigma
+
+end InstrumentalVariables
+
+namespace StochasticIV
+
+/-!
+## Stochastic first-stage weight
+
+When the first-stage denominator `D' P_Z D` is random (depends on the assignment
+state `xi`), the 2SLS error `betaHat - beta` is still linear in the structural
+residual `u` after absorbing the random denominator into the projected treatment.
+This is purely algebraic: writing the score as `(D' P_Z D)⁻¹ (P_Z D)' u` shows that
+the random denominator acts as a state-dependent scale factor on the projected
+treatment.  Normalizing the projected treatment by its own denominator produces a
+regressor whose covariance kernel directly enters the finite-design variance
+formula with scale `1`, exactly as in the fixed-denominator case but now with
+the kernel evaluated at the state-dependent normalized projected regressor
+`(P_Z D)_i / (D' P_Z D)` rather than at raw projected treatment.
+
+The key identity is:
+`betaHat - beta = (D' P_Z D)⁻¹ * (P_Z D)' u`
+which holds pointwise whenever `D' P_Z D ≠ 0`, regardless of any exogeneity
+assumptions.  The variance of this error under the finite design law is therefore
+the quadratic form of `u` in the covariance kernel of the normalized projected
+regressor.  The random inverse denominator stays inside that covariance kernel;
+it cannot be pulled outside the variance unless it is constant across states.
+-/
+
+variable {Xi α K : Type _} [Fintype Xi] [Fintype α] [Fintype K]
+
+/-- Projected treatment `P_Z D` for a given assignment state. -/
+def projectedTreatment
+    (Z : Xi → α → K → ℝ) (W : Xi → K → K → ℝ) (D : Xi → α → ℝ)
+    (xi : Xi) : α → ℝ :=
+  InstrumentalVariables.projectedTreatment (Z xi) (W xi) (D xi)
+
+/-- First-stage denominator `D' P_Z D` for a given assignment state. -/
+def denom
+    (Z : Xi → α → K → ℝ) (W : Xi → K → K → ℝ) (D : Xi → α → ℝ)
+    (xi : Xi) : ℝ :=
+  InstrumentalVariables.denom (Z xi) (W xi) (D xi)
+
+/-- 2SLS coefficient estimate for a given assignment state. -/
+def betaHat
+    (Z : Xi → α → K → ℝ) (W : Xi → K → K → ℝ)
+    (D Y : Xi → α → ℝ) (xi : Xi) : ℝ :=
+  InstrumentalVariables.betaHat (Z xi) (W xi) (D xi) (Y xi)
+
+/-- Normalized projected regressor: `(D' P_Z D)⁻¹ * P_Z D` for a given state. -/
+def normalizedProjectedRegressor
+    (Z : Xi → α → K → ℝ) (W : Xi → K → K → ℝ) (D : Xi → α → ℝ)
+    (xi : Xi) (i : α) : ℝ :=
+  (denom Z W D xi)⁻¹ * projectedTreatment Z W D xi i
+
+/-- OLS estimation error for a given state. -/
+def betaHatError
+    (Z : Xi → α → K → ℝ) (W : Xi → K → K → ℝ)
+    (D Y : Xi → α → ℝ) (beta : ℝ) (xi : Xi) : ℝ :=
+  betaHat Z W D Y xi - beta
+
+/--
+Pointwise identity: when the structural residual is `u` and
+`Y = D * beta + u`, the OLS error equals the linear score of the
+normalized projected regressor.
+-/
+theorem betaHatError_eq_linearScore_normalized
+    (Z : Xi → α → K → ℝ) (W : Xi → K → K → ℝ)
+    (D Y : Xi → α → ℝ) (beta : ℝ) (u : α → ℝ)
+    (hY : ∀ (xi : Xi) (i : α), Y xi i = D xi i * beta + u i)
+    (hDenom : ∀ xi : Xi, denom Z W D xi ≠ 0) :
+    betaHatError Z W D Y beta = FiniteDesign.linearScore (normalizedProjectedRegressor Z W D) u := by
+  funext xi
+  dsimp [betaHatError, betaHat, InstrumentalVariables.betaHat, FiniteDesign.linearScore,
+    normalizedProjectedRegressor]
+  have hYxi : ∀ i : α, Y xi i = D xi i * beta + u i := hY xi
+  have hnum :
+      (∑ i : α, InstrumentalVariables.projectedTreatment (Z xi) (W xi) (D xi) i * Y xi i) =
+      beta * InstrumentalVariables.denom (Z xi) (W xi) (D xi) +
+      ∑ i : α, InstrumentalVariables.projectedTreatment (Z xi) (W xi) (D xi) i * u i := by
+    calc
+      (∑ i : α, InstrumentalVariables.projectedTreatment (Z xi) (W xi) (D xi) i * Y xi i)
+          = ∑ i : α,
+              InstrumentalVariables.projectedTreatment (Z xi) (W xi) (D xi) i *
+                (D xi i * beta + u i) := by
+            apply Finset.sum_congr rfl
+            intro i _hi
+            rw [hYxi i]
+      _ = ∑ i : α,
+            (beta * (InstrumentalVariables.projectedTreatment
+                (Z xi) (W xi) (D xi) i * D xi i) +
+              InstrumentalVariables.projectedTreatment (Z xi) (W xi) (D xi) i * u i) := by
+            apply Finset.sum_congr rfl
+            intro i _hi
+            ring
+      _ = (∑ i : α, beta * (InstrumentalVariables.projectedTreatment
+              (Z xi) (W xi) (D xi) i * D xi i)) +
+            ∑ i : α,
+              InstrumentalVariables.projectedTreatment (Z xi) (W xi) (D xi) i * u i := by
+            rw [Finset.sum_add_distrib]
+      _ = beta * (∑ i : α,
+              InstrumentalVariables.projectedTreatment (Z xi) (W xi) (D xi) i * D xi i) +
+            ∑ i : α,
+              InstrumentalVariables.projectedTreatment (Z xi) (W xi) (D xi) i * u i := by
+            rw [Finset.mul_sum]
+      _ = beta * InstrumentalVariables.denom (Z xi) (W xi) (D xi) +
+            ∑ i : α,
+              InstrumentalVariables.projectedTreatment (Z xi) (W xi) (D xi) i * u i := rfl
+  rw [hnum]
+  have hDenom' : InstrumentalVariables.denom (Z xi) (W xi) (D xi) ≠ 0 := by
+    simpa [denom] using hDenom xi
+  calc
+    (beta * InstrumentalVariables.denom (Z xi) (W xi) (D xi) +
+      ∑ i : α, InstrumentalVariables.projectedTreatment (Z xi) (W xi) (D xi) i * u i) /
+      InstrumentalVariables.denom (Z xi) (W xi) (D xi) - beta
+        = (∑ i : α, InstrumentalVariables.projectedTreatment (Z xi) (W xi) (D xi) i * u i) /
+            InstrumentalVariables.denom (Z xi) (W xi) (D xi) := by
+      field_simp [hDenom']
+      ring
+    _ = ∑ i : α, (InstrumentalVariables.denom (Z xi) (W xi) (D xi))⁻¹ *
+          InstrumentalVariables.projectedTreatment (Z xi) (W xi) (D xi) i * u i := by
+      rw [div_eq_inv_mul, Finset.mul_sum]
+      refine Finset.sum_congr rfl (fun i _hi => ?_)
+      ring
+    _ = ∑ i : α, normalizedProjectedRegressor Z W D xi i * u i := rfl
+    _ = FiniteDesign.linearScore (normalizedProjectedRegressor Z W D) u xi := rfl
+
+/--
+Finite-design variance of the 2SLS error with a stochastic first-stage
+denominator.  The covariance kernel is evaluated at the normalized projected
+regressor `(P_Z D) / (D' P_Z D)`, and the sandwich scale is `1` (the scale is
+absorbed into the regressor).
+-/
+theorem variance_betaHatError_eq_designVariance
+    (p : Xi → ℝ)
+    (Z : Xi → α → K → ℝ) (W : Xi → K → K → ℝ)
+    (D Y : Xi → α → ℝ) (beta : ℝ) (u : α → ℝ)
+    (hY : ∀ (xi : Xi) (i : α), Y xi i = D xi i * beta + u i)
+    (hDenom : ∀ xi : Xi, denom Z W D xi ≠ 0) :
+    FiniteDesign.variance p (betaHatError Z W D Y beta) =
+      DesignCovariance.designVariance 1 u (FiniteDesign.covKernel p (normalizedProjectedRegressor Z W D)) := by
+  rw [betaHatError_eq_linearScore_normalized Z W D Y beta u hY hDenom]
+  rw [FiniteDesign.variance_linearScore_eq_quad_covKernel p (normalizedProjectedRegressor Z W D) u]
+  unfold DesignCovariance.designVariance ClusterLevel.scale
+  ring
+
+/--
+Exact design-covariance CCV equality for the stochastic first-stage case.
+With exact residuals and covariance kernel, `dcCCV` with scale `1` and the
+normalized covariance kernel equals the true finite-design variance.
+-/
+theorem dcCCV_eq_finite_design_variance_of_stochastic_first_stage
+    (p : Xi → ℝ)
+    (Z : Xi → α → K → ℝ) (W : Xi → K → K → ℝ)
+    (D Y : Xi → α → ℝ) (beta : ℝ)
+    (u uhat : α → ℝ) (SigmaHat : α → α → ℝ)
+    (hY : ∀ (xi : Xi) (i : α), Y xi i = D xi i * beta + u i)
+    (hDenom : ∀ xi : Xi, denom Z W D xi ≠ 0)
+    (hu : uhat = u) (hSigma : SigmaHat = FiniteDesign.covKernel p (normalizedProjectedRegressor Z W D)) :
+    DesignCovariance.dcCCV 1 uhat SigmaHat =
+      FiniteDesign.variance p (betaHatError Z W D Y beta) := by
+  rw [variance_betaHatError_eq_designVariance p Z W D Y beta u hY hDenom]
+  exact (DesignCovariance.dcCCV_eq_designVariance_of_exact
+    (S := 1) (u := u) (uhat := uhat)
+    (Sigma := FiniteDesign.covKernel p (normalizedProjectedRegressor Z W D))
+    (SigmaHat := SigmaHat) hu hSigma)
+
+/--
+Fixed-denominator theorem: when `D' P_Z D = S` for every assignment state
+and `S ≠ 0`, the OLS error reduces to the fixed-scale linear score of the
+raw projected treatment (no normalization needed), and the variance uses the
+raw projected-treatment covariance kernel with scale `S`.
+-/
+theorem betaHatError_eq_linearScore_of_fixed_denom
+    (Z : Xi → α → K → ℝ) (W : Xi → K → K → ℝ)
+    (D Y : Xi → α → ℝ) (beta : ℝ) (u : α → ℝ) (S : ℝ)
+    (hY : ∀ (xi : Xi) (i : α), Y xi i = D xi i * beta + u i)
+    (hS : ∀ xi : Xi, denom Z W D xi = S)
+    (hS_ne : S ≠ 0) :
+    betaHatError Z W D Y beta = FiniteDesign.betaErrorLinear S (projectedTreatment Z W D) u := by
+  funext xi
+  dsimp [betaHatError, betaHat, InstrumentalVariables.betaHat,
+    FiniteDesign.betaErrorLinear, FiniteDesign.linearScore]
+  have hYxi : ∀ i : α, Y xi i = D xi i * beta + u i := hY xi
+  have hnum : (∑ i : α, InstrumentalVariables.projectedTreatment (Z xi) (W xi) (D xi) i * Y xi i) =
+      beta * InstrumentalVariables.denom (Z xi) (W xi) (D xi) +
+      ∑ i : α, InstrumentalVariables.projectedTreatment (Z xi) (W xi) (D xi) i * u i := by
+    calc
+      (∑ i : α, InstrumentalVariables.projectedTreatment (Z xi) (W xi) (D xi) i * Y xi i)
+          = ∑ i : α,
+              InstrumentalVariables.projectedTreatment (Z xi) (W xi) (D xi) i *
+                (D xi i * beta + u i) := by
+            apply Finset.sum_congr rfl; intro i _hi; rw [hYxi i]
+      _ = ∑ i : α,
+            (beta * (InstrumentalVariables.projectedTreatment
+                (Z xi) (W xi) (D xi) i * D xi i) +
+              InstrumentalVariables.projectedTreatment (Z xi) (W xi) (D xi) i * u i) := by
+            apply Finset.sum_congr rfl; intro i _hi; ring
+      _ = (∑ i : α, beta * (InstrumentalVariables.projectedTreatment
+              (Z xi) (W xi) (D xi) i * D xi i)) +
+            ∑ i : α,
+              InstrumentalVariables.projectedTreatment (Z xi) (W xi) (D xi) i * u i := by
+            rw [Finset.sum_add_distrib]
+      _ = beta * (∑ i : α,
+              InstrumentalVariables.projectedTreatment (Z xi) (W xi) (D xi) i * D xi i) +
+            ∑ i : α,
+              InstrumentalVariables.projectedTreatment (Z xi) (W xi) (D xi) i * u i := by
+            rw [Finset.mul_sum]
+      _ = beta * InstrumentalVariables.denom (Z xi) (W xi) (D xi) +
+            ∑ i : α,
+              InstrumentalVariables.projectedTreatment (Z xi) (W xi) (D xi) i * u i := rfl
+  have hSxi : InstrumentalVariables.denom (Z xi) (W xi) (D xi) = S := by
+    simpa [denom] using hS xi
+  rw [hnum, hSxi]
+  field_simp [hS_ne]
+  simp [projectedTreatment]
+
+/--
+Fixed-denominator variance theorem: with constant first-stage denominator `S`,
+the finite-design variance of the 2SLS error equals the design variance using
+the raw projected-treatment covariance kernel.
+-/
+theorem variance_betaHatError_eq_designVariance_of_fixed_denom
+    (p : Xi → ℝ)
+    (Z : Xi → α → K → ℝ) (W : Xi → K → K → ℝ)
+    (D Y : Xi → α → ℝ) (beta : ℝ) (u : α → ℝ) (S : ℝ)
+    (hY : ∀ (xi : Xi) (i : α), Y xi i = D xi i * beta + u i)
+    (hS : ∀ xi : Xi, denom Z W D xi = S)
+    (hS_ne : S ≠ 0) :
+    FiniteDesign.variance p (betaHatError Z W D Y beta) =
+      DesignCovariance.designVariance S u (FiniteDesign.covKernel p (projectedTreatment Z W D)) := by
+  rw [betaHatError_eq_linearScore_of_fixed_denom Z W D Y beta u S hY hS hS_ne]
+  exact FiniteDesign.variance_betaErrorLinear_eq_designVariance S p (projectedTreatment Z W D) u
+
+/--
+Fixed-denominator dcCCV corollary: with exact inputs, the design-covariance CCV
+estimator with scale `S` and raw projected-treatment kernel equals the true
+finite-design variance.
+-/
+theorem dcCCV_eq_finite_design_variance_of_stochastic_first_stage_fixed_denom
+    (p : Xi → ℝ)
+    (Z : Xi → α → K → ℝ) (W : Xi → K → K → ℝ)
+    (D Y : Xi → α → ℝ) (beta : ℝ)
+    (u uhat : α → ℝ) (SigmaHat : α → α → ℝ) (S : ℝ)
+    (hY : ∀ (xi : Xi) (i : α), Y xi i = D xi i * beta + u i)
+    (hS : ∀ xi : Xi, denom Z W D xi = S)
+    (hS_ne : S ≠ 0)
+    (hu : uhat = u) (hSigma : SigmaHat = FiniteDesign.covKernel p (projectedTreatment Z W D)) :
+    DesignCovariance.dcCCV S uhat SigmaHat =
+      FiniteDesign.variance p (betaHatError Z W D Y beta) := by
+  rw [variance_betaHatError_eq_designVariance_of_fixed_denom p Z W D Y beta u S hY hS hS_ne]
+  exact (DesignCovariance.dcCCV_eq_designVariance_of_exact
+    (S := S) (u := u) (uhat := uhat)
+    (Sigma := FiniteDesign.covKernel p (projectedTreatment Z W D))
+    (SigmaHat := SigmaHat) hu hSigma)
+
+end StochasticIV
+
 namespace HACKernel
 
 variable {α : Type _}
@@ -1474,7 +2363,8 @@ theorem dcCCV_ratio_tendsto_one_of_pointwise
       (nhds 1) := by
   have hdc := dcCCV_tendsto_of_pointwise S uhat u SigmaHat Sigma hu hSigma
   have hratio := hdc.div tendsto_const_nhds hV
-  simpa [hV] using hratio
+  rw [← div_self hV]
+  exact hratio
 
 /--
 Almost-sure pointwise consistency of the residual vector and covariance-kernel
@@ -1976,6 +2866,354 @@ theorem dcSE_inv_ratio_tendstoInMeasure_one_of_sampleKernelMean
     (sampleKernelMean_tendsto_ae Z Sigma hint hindep hident hmean)
     hVpos
 
+/-!
+### Concrete iid assignment-kernel SLLN
+
+This section provides a concrete instantiation of the sample-kernel SLLN for the
+iid repeated assignment-vector design.  Given a finite observation type `α`,
+a probability space `(Ω, P)`, and iid random vectors `A k : Ω → α → ℝ`,
+we construct the assignment-kernel estimator as the sample mean of the
+centered outer-product contributions `(A k ω i - μ i) * (A k ω j - μ j)`.
+
+This is the reusable iid repeated centered-assignment-vector theorem with fixed
+finite `α`.  The following `BernoulliAssignmentDesign` section discharges its
+assumptions from an explicit product measure.  Neither result treats growing
+dimension, mixing/cluster dependence, or the full DiD CLT.
+-/
+
+namespace IIDAssignmentKernel
+
+variable {Ω α : Type _} [MeasurableSpace Ω] [Fintype α] {P : Measure Ω}
+
+/-- The centered outer-product contribution to covariance entry `(i, j)` for a
+single observation `A : α → ℝ`. -/
+def assignmentCovContrib (A : α → ℝ) (mu : α → ℝ) (i j : α) : ℝ :=
+  (A i - mu i) * (A j - mu j)
+
+/-- Measurability of the centered outer-product map `(x : α → ℝ) ↦ (x i - μ i) * (x j - μ j)`.
+Derived automatically from `Fintype α` and the product Borel structure. -/
+lemma measurable_assignmentCovContrib (mu : α → ℝ) (i j : α) :
+    Measurable (fun (x : α → ℝ) => assignmentCovContrib x mu i j) := by
+  unfold assignmentCovContrib
+  refine Measurable.mul ?_ ?_
+  · refine Measurable.sub (measurable_pi_apply i) measurable_const
+  · refine Measurable.sub (measurable_pi_apply j) measurable_const
+
+/-- The assignment-kernel estimator: entrywise sample mean of the centered
+outer-product contributions, packaged as a `ℕ → Ω → α → α → ℝ` kernel. -/
+def assignmentCovContribKernel (A : ℕ → Ω → α → ℝ) (mu : α → ℝ) : ℕ → Ω → α → α → ℝ :=
+  fun k ω i j => assignmentCovContrib (A k ω) mu i j
+
+/-- The assignment-kernel estimator evaluated at `(n, ω, i, j)`. -/
+def assignmentKernelEst (A : ℕ → Ω → α → ℝ) (mu : α → ℝ) (n : ℕ) (ω : Ω) (i j : α) : ℝ :=
+  sampleKernelMean (assignmentCovContribKernel A mu) n ω i j
+
+/-- Assumptions for the iid assignment-kernel SLLN, stated at the
+assignment-vector level. -/
+structure Assumptions
+    (A : ℕ → Ω → α → ℝ) (mu : α → ℝ) (Sigma : α → α → ℝ) : Prop where
+  /-- Pairwise independence of the random assignment vectors `A k` across replication `k`. -/
+  hindep : Pairwise fun k l => IndepFun (A k) (A l) P
+  /-- Identical distribution of each `A k` and the baseline `A 0`. -/
+  hident : ∀ k, IdentDistrib (A k) (A 0) P P
+  /-- Integrability of each centered outer-product entry at replication `k = 0`. -/
+  hint : ∀ i j, Integrable (fun ω => assignmentCovContribKernel A mu 0 ω i j) P
+  /-- The mean of each centered outer-product entry equals the population covariance `Sigma i j`. -/
+  hmean : ∀ i j, (∫ ω, assignmentCovContribKernel A mu 0 ω i j ∂P) = Sigma i j
+
+/-- From vector-level pairwise independence, derive entrywise pairwise independence
+of the centered outer-product contributions. -/
+lemma indepFun_entry (A : ℕ → Ω → α → ℝ) (mu : α → ℝ)
+    (hindep : Pairwise fun k l => IndepFun (A k) (A l) P)
+    (i j : α) (k l : ℕ) (hkl : k ≠ l) :
+    IndepFun (fun ω => assignmentCovContrib (A k ω) mu i j)
+             (fun ω => assignmentCovContrib (A l ω) mu i j) P :=
+  hindep hkl |>.comp (measurable_assignmentCovContrib mu i j)
+                    (measurable_assignmentCovContrib mu i j)
+
+/-- From vector-level identical distribution, derive entrywise identical distribution. -/
+lemma identDistrib_entry (A : ℕ → Ω → α → ℝ) (mu : α → ℝ)
+    (hident : ∀ k, IdentDistrib (A k) (A 0) P P)
+    (i j : α) (k : ℕ) :
+    IdentDistrib (fun ω => assignmentCovContrib (A k ω) mu i j)
+                 (fun ω => assignmentCovContrib (A 0 ω) mu i j) P P :=
+  (hident k).comp (measurable_assignmentCovContrib mu i j)
+
+/-- Entrywise strong-law consistency of the assignment-kernel estimator. -/
+theorem assignmentKernelEst_tendsto_ae
+    (A : ℕ → Ω → α → ℝ) (mu : α → ℝ) (Sigma : α → α → ℝ)
+    (hAssm : Assumptions (P := P) A mu Sigma) :
+    ∀ i j : α, ∀ᵐ ω ∂P,
+      Filter.Tendsto (fun n : ℕ => assignmentKernelEst A mu n ω i j)
+        Filter.atTop (nhds (Sigma i j)) := by
+  intro i j
+  have h := sampleKernelMean_tendsto_ae
+    (assignmentCovContribKernel A mu)
+    Sigma
+    (hAssm.hint)
+    (fun i j => indepFun_entry (P := P) A mu hAssm.hindep i j)
+    (fun i j k => identDistrib_entry (P := P) A mu hAssm.hident i j k)
+    (hAssm.hmean)
+  simpa [assignmentKernelEst, sampleKernelMean] using h i j
+
+/-- `dcCCV` convergence in measure for the assignment-kernel estimator, reusing
+the sample-kernel theorem.  Retains the existing measurable-output and
+residual-consistency hypotheses. -/
+theorem dcCCV_tendstoInMeasure_of_assignmentKernelEst
+    {S : ℝ} {uhat : ℕ → Ω → α → ℝ} {u : α → ℝ}
+    (A : ℕ → Ω → α → ℝ) (mu : α → ℝ) (Sigma : α → α → ℝ)
+    (hAssm : Assumptions (P := P) A mu Sigma)
+    [IsFiniteMeasure P]
+    (hmeas :
+      ∀ n : ℕ,
+        AEStronglyMeasurable
+          (fun ω : Ω =>
+            DesignCovariance.dcCCV S (uhat n ω) (assignmentKernelEst A mu n ω)) P)
+    (hu :
+      ∀ i : α, ∀ᵐ ω ∂P,
+        Filter.Tendsto (fun n : ℕ => uhat n ω i) Filter.atTop (nhds (u i))) :
+    TendstoInMeasure P
+      (fun n ω => DesignCovariance.dcCCV S (uhat n ω) (assignmentKernelEst A mu n ω))
+      Filter.atTop
+      (fun _ : Ω => DesignCovariance.designVariance S u Sigma) :=
+  dcCCV_tendstoInMeasure_of_sampleKernelMean
+    S uhat u (assignmentCovContribKernel A mu) Sigma hmeas hu
+    (hAssm.hint)
+    (fun i j => indepFun_entry (P := P) A mu hAssm.hindep i j)
+    (fun i j k => identDistrib_entry (P := P) A mu hAssm.hident i j k)
+    (hAssm.hmean)
+
+end IIDAssignmentKernel
+
+/-- Pointwise consistency of a feasible covariance-kernel estimator.  This
+contract is declared here so concrete assignment designs can construct it
+immediately after proving their entrywise strong law. -/
+structure KernelConsistency
+    {Ω α : Type _} [MeasurableSpace Ω]
+    (P : Measure Ω) (SigmaHat : ℕ → Ω → α → α → ℝ)
+    (Sigma : α → α → ℝ) : Prop where
+  pointwise :
+    ∀ i j : α, ∀ᵐ ω ∂P,
+      Filter.Tendsto (fun n : ℕ => SigmaHat n ω i j) Filter.atTop
+        (nhds (Sigma i j))
+
+/-!
+### Concrete Bernoulli product measure design
+
+We construct an explicit infinite product of iid Bernoulli draws on `Ω = (ℕ → Bool)`
+with parameter `p : unitInterval`.  Each coordinate `ω k : Bool` is a scalar
+Bernoulli shock.  The assignment for observation `i` at replication `k` is
+`A k ω i = (if ω k then c i else 0)` where `c : α → ℝ` is a fixed vector of
+finite-coordinate loadings.
+
+The mean is `μ i = p * c i` and the target covariance is
+`Σ i j = p * (1 - p) * c i * c j`.
+-/
+
+namespace BernoulliAssignmentDesign
+
+section Defs
+
+variable {α : Type _} [Fintype α]
+
+/-- The state space for a single Bernoulli shock: `Bool` with `true` = treatment on. -/
+abbrev Shock := Bool
+
+/-- The probability measure for a single Bernoulli(p) draw on `Bool`. -/
+def bernoulliMeasureBool (p : unitInterval) : MeasureTheory.Measure Shock :=
+  ProbabilityTheory.bernoulliMeasure true false p
+
+instance instIsProbabilityMeasureBernoulliMeasureBool (p : unitInterval) :
+    MeasureTheory.IsProbabilityMeasure (bernoulliMeasureBool p) := by
+  unfold bernoulliMeasureBool
+  infer_instance
+
+/-- The infinite product probability space `Ω = (ℕ → Bool)` with iid Bernoulli(p) draws. -/
+def productMeasure (p : unitInterval) : MeasureTheory.Measure (ℕ → Shock) :=
+  MeasureTheory.Measure.infinitePi (fun (_ : ℕ) => bernoulliMeasureBool p)
+
+/-- The canonical projection `Ω → Bool` at index `k`. -/
+def shock (k : ℕ) (ω : ℕ → Shock) : Shock := ω k
+
+/-- The assignment vector at replication `k`: `A k ω i = (if ω k then c i else 0)`. -/
+def assign (c : α → ℝ) (k : ℕ) (ω : ℕ → Shock) (i : α) : ℝ :=
+  if shock k ω then c i else 0
+
+/-- The mean function: `μ i = p * c i`. -/
+def meanVec (p : unitInterval) (c : α → ℝ) (i : α) : ℝ := (p : ℝ) * c i
+
+/-- The target covariance: `Σ i j = p * (1 - p) * c i * c j`. -/
+def covTarget (p : unitInterval) (c : α → ℝ) (i j : α) : ℝ :=
+  (p : ℝ) * (1 - (p : ℝ)) * c i * c j
+
+end Defs
+
+section Proofs
+
+variable {α : Type _} [Fintype α]
+variable (p : unitInterval) (c : α → ℝ)
+
+/-- The shock projections are independent under the product measure. -/
+lemma iIndepFun_shock : ProbabilityTheory.iIndepFun (fun (k : ℕ) (ω : ℕ → Shock) => ω k)
+    (productMeasure p) := by
+  unfold productMeasure
+  refine ProbabilityTheory.iIndepFun_infinitePi (fun (_ : ℕ) => measurable_id)
+
+/-- Pairwise independence of the assignment vectors across replications. -/
+lemma hindep_assign : Pairwise fun (k l : ℕ) =>
+    ProbabilityTheory.IndepFun (assign c k) (assign c l) (productMeasure p) := by
+  intro k l hkl
+  have hindep_shock : ProbabilityTheory.iIndepFun (fun (k : ℕ) (ω : ℕ → Shock) => ω k)
+      (productMeasure p) := iIndepFun_shock p
+  let f : Shock → α → ℝ := fun b i => if b then c i else 0
+  have hvec : Measurable f := by
+    exact measurable_pi_lambda _ fun _ => measurable_of_finite _
+  have hk : assign c k = f ∘ fun ω : ℕ → Shock => ω k := by
+    funext ω i
+    simp [assign, shock, f]
+  have hl : assign c l = f ∘ fun ω : ℕ → Shock => ω l := by
+    funext ω i
+    simp [assign, shock, f]
+  rw [hk, hl]
+  exact hindep_shock.indepFun hkl |>.comp hvec hvec
+
+/-- Identical distribution of each shock projection with `ω 0`. -/
+lemma identDistrib_shock (k : ℕ) : ProbabilityTheory.IdentDistrib
+    (fun (ω : ℕ → Shock) => ω k) (fun (ω : ℕ → Shock) => ω 0)
+    (productMeasure p) (productMeasure p) := by
+  have hmap_k : MeasureTheory.Measure.map (fun (ω : ℕ → Shock) => ω k) (productMeasure p) =
+      bernoulliMeasureBool p := by
+    unfold productMeasure
+    rw [MeasureTheory.Measure.infinitePi_map_eval]
+  have hmap_0 : MeasureTheory.Measure.map (fun (ω : ℕ → Shock) => ω 0) (productMeasure p) =
+      bernoulliMeasureBool p := by
+    unfold productMeasure
+    rw [MeasureTheory.Measure.infinitePi_map_eval]
+  have hmeas_k : Measurable (fun (ω : ℕ → Shock) => ω k) := measurable_pi_apply k
+  have hmeas_0 : Measurable (fun (ω : ℕ → Shock) => ω 0) := measurable_pi_apply 0
+  exact ⟨hmeas_k.aemeasurable, hmeas_0.aemeasurable, hmap_k.trans hmap_0.symm⟩
+
+/-- Identical distribution of each assignment vector with `assign 0`. -/
+lemma hident_assign (k : ℕ) : ProbabilityTheory.IdentDistrib
+    (assign c k) (assign c 0) (productMeasure p) (productMeasure p) := by
+  let f : Shock → α → ℝ := fun b i => if b then c i else 0
+  have h_eq : assign c k = f ∘ fun ω : ℕ → Shock => ω k := by
+    funext ω i
+    simp [assign, shock, f]
+  have h_eq0 : assign c 0 = f ∘ fun ω : ℕ → Shock => ω 0 := by
+    funext ω i
+    simp [assign, shock, f]
+  rw [h_eq, h_eq0]
+  have h_meas : Measurable f := by
+    exact measurable_pi_lambda _ fun _ => measurable_of_finite _
+  have h_inner : ProbabilityTheory.IdentDistrib
+      (fun (ω : ℕ → Shock) => ω k) (fun (ω : ℕ → Shock) => ω 0)
+      (productMeasure p) (productMeasure p) := identDistrib_shock p k
+  exact h_inner.comp h_meas
+
+/-- Integrability of each centered outer-product entry at replication `k = 0`. -/
+lemma hint_assign (i j : α) :
+    MeasureTheory.Integrable
+      (fun (ω : ℕ → Shock) =>
+        IIDAssignmentKernel.assignmentCovContribKernel (assign c ·) (meanVec p c) 0 ω i j)
+      (productMeasure p) := by
+  let g : Shock → ℝ := fun b =>
+    ((if b then c i else 0) - meanVec p c i) *
+      ((if b then c j else 0) - meanVec p c j)
+  have hg : MeasureTheory.Integrable g (bernoulliMeasureBool p) := by
+    exact ProbabilityTheory.integrable_bernoulliMeasure true false p g
+  have hEval :=
+    measurePreserving_eval_infinitePi (fun _ : ℕ => bernoulliMeasureBool p) 0
+  have hcomp := hEval.integrable_comp_of_integrable hg
+  change MeasureTheory.Integrable (g ∘ fun ω : ℕ → Shock => ω 0) (productMeasure p)
+  simpa only [productMeasure] using hcomp
+
+/-- The mean of each centered outer-product entry equals the population covariance. -/
+lemma hmean_assign (i j : α) :
+    (∫ (ω : ℕ → Shock), IIDAssignmentKernel.assignmentCovContribKernel
+      (assign c ·) (meanVec p c) 0 ω i j ∂(productMeasure p)) = covTarget p c i j := by
+  let g : Shock → ℝ := fun b =>
+    ((if b then c i else 0) - meanVec p c i) *
+      ((if b then c j else 0) - meanVec p c j)
+  calc
+    (∫ (ω : ℕ → Shock), IIDAssignmentKernel.assignmentCovContribKernel
+        (assign c ·) (meanVec p c) 0 ω i j ∂(productMeasure p)) =
+        ∫ ω : ℕ → Shock, g (ω 0) ∂(productMeasure p) := by
+          rfl
+    _ = ∫ b : Shock, g b ∂MeasureTheory.Measure.map
+          (fun ω : ℕ → Shock => ω 0) (productMeasure p) := by
+      exact (MeasureTheory.integral_map
+        (μ := productMeasure p)
+        (φ := fun ω : ℕ → Shock => ω 0)
+        (measurable_pi_apply 0).aemeasurable
+        (measurable_of_finite g).aestronglyMeasurable).symm
+    _ = ∫ b : Shock, g b ∂(bernoulliMeasureBool p) := by
+      have hmap : MeasureTheory.Measure.map (fun ω : ℕ → Shock => ω 0)
+          (productMeasure p) = bernoulliMeasureBool p := by
+        unfold productMeasure
+        exact MeasureTheory.Measure.infinitePi_map_eval
+          (μ := fun _ : ℕ => bernoulliMeasureBool p) 0
+      rw [hmap]
+    _ = (p : ℝ) * g true + (1 - (p : ℝ)) * g false := by
+      unfold bernoulliMeasureBool
+      rw [ProbabilityTheory.integral_bernoulliMeasure]
+      simp
+    _ = covTarget p c i j := by
+      simp [g, meanVec, covTarget]
+      ring
+
+/-- The `Assumptions` structure for the Bernoulli product measure design. -/
+theorem bernoulliAssumptions : IIDAssignmentKernel.Assumptions
+    (A := assign c) (mu := meanVec p c) (Sigma := covTarget p c) (P := productMeasure p) :=
+  IIDAssignmentKernel.Assumptions.mk
+    (hindep := hindep_assign p c)
+    (hident := hident_assign p c)
+    (hint := hint_assign p c)
+    (hmean := hmean_assign p c)
+
+/-- Entrywise almost-everywhere consistency of the assignment-kernel estimator
+under the Bernoulli product measure design. -/
+theorem assignKernelEst_tendsto_ae
+    (i j : α) :
+    ∀ᵐ ω ∂(productMeasure p),
+      Filter.Tendsto (fun n : ℕ => IIDAssignmentKernel.assignmentKernelEst
+        (assign c) (meanVec p c) n ω i j)
+        Filter.atTop (nhds (covTarget p c i j)) :=
+  IIDAssignmentKernel.assignmentKernelEst_tendsto_ae
+    (assign c) (meanVec p c) (covTarget p c) (bernoulliAssumptions p c) i j
+
+/-- Kernel consistency under the Bernoulli product measure design. -/
+theorem kernelConsistency_bernoulli :
+    KernelConsistency (productMeasure p)
+      (IIDAssignmentKernel.assignmentKernelEst (assign c) (meanVec p c))
+      (covTarget p c) := by
+  exact ⟨assignKernelEst_tendsto_ae p c⟩
+
+/-- `dcCCV` convergence in measure for the assignment-kernel estimator under the
+Bernoulli product measure design. -/
+theorem dcCCV_tendstoInMeasure_bernoulli
+    {S : ℝ} {uhat : ℕ → (ℕ → Shock) → α → ℝ} {u : α → ℝ}
+    [MeasureTheory.IsFiniteMeasure (productMeasure p)]
+    (hmeas : ∀ n : ℕ, MeasureTheory.AEStronglyMeasurable
+      (fun ω : ℕ → Shock =>
+        DesignCovariance.dcCCV S (uhat n ω) (IIDAssignmentKernel.assignmentKernelEst
+          (assign c) (meanVec p c) n ω)) (productMeasure p))
+    (hu : ∀ i : α, ∀ᵐ ω ∂(productMeasure p),
+      Filter.Tendsto (fun n : ℕ => uhat n ω i) Filter.atTop (nhds (u i))) :
+    MeasureTheory.TendstoInMeasure (productMeasure p)
+      (fun n ω => DesignCovariance.dcCCV S (uhat n ω) (IIDAssignmentKernel.assignmentKernelEst
+        (assign c) (meanVec p c) n ω))
+      Filter.atTop
+      (fun _ : ℕ → Shock => DesignCovariance.designVariance S u (covTarget p c)) :=
+  IIDAssignmentKernel.dcCCV_tendstoInMeasure_of_assignmentKernelEst
+    (assign c) (meanVec p c) (covTarget p c)
+    (bernoulliAssumptions p c)
+    hmeas hu
+
+end Proofs
+
+end BernoulliAssignmentDesign
+
 /-- First-order variance target `A_k / s_k^2`. -/
 def varianceTarget (A s : ℕ → ℝ) (n : ℕ) : ℝ :=
   A n / s n ^ 2
@@ -2448,16 +3686,6 @@ structure ResidualConsistency
     ∀ i : α, ∀ᵐ ω ∂P,
       Filter.Tendsto (fun n : ℕ => uhat n ω i) Filter.atTop (nhds (u i))
 
-/-- Pointwise consistency of the feasible covariance-kernel estimator. -/
-structure KernelConsistency
-    {Ω α : Type _} [MeasurableSpace Ω]
-    (P : Measure Ω) (SigmaHat : ℕ → Ω → α → α → ℝ)
-    (Sigma : α → α → ℝ) : Prop where
-  pointwise :
-    ∀ i j : α, ∀ᵐ ω ∂P,
-      Filter.Tendsto (fun n : ℕ => SigmaHat n ω i j) Filter.atTop
-        (nhds (Sigma i j))
-
 /-- Generic standard-error ratio consistency assumptions. -/
 structure SEConsistency
     {Ω : Type _} [MeasurableSpace Ω]
@@ -2605,6 +3833,15 @@ theorem kernelConsistency_of_sampleKernelMean
     (hmean : ∀ i j : α, (∫ ω, Zsample 0 ω i j ∂P) = Sigma i j) :
     KernelConsistency P (sampleKernelMean Zsample) Sigma :=
   ⟨sampleKernelMean_tendsto_ae Zsample Sigma hint hindep hident hmean⟩
+
+/-- Under the concrete iid assignment-vector design, the centered
+outer-product sample mean satisfies the generic kernel-consistency contract. -/
+theorem IIDAssignmentKernel.kernelConsistency_of_assignmentKernelEst
+    {Ω α : Type _} [MeasurableSpace Ω] [Fintype α] {P : Measure Ω}
+    (A : ℕ → Ω → α → ℝ) (mu : α → ℝ) (Sigma : α → α → ℝ)
+    (hAssm : IIDAssignmentKernel.Assumptions (P := P) A mu Sigma) :
+    KernelConsistency P (IIDAssignmentKernel.assignmentKernelEst A mu) Sigma :=
+  ⟨IIDAssignmentKernel.assignmentKernelEst_tendsto_ae A mu Sigma hAssm⟩
 
 /--
 Residual/kernel consistency plus concrete `dcCCV` regularity gives the generic
@@ -4172,10 +5409,15 @@ formalization.
   define a covariance-support predicate saying two dyads are related when they
   share a vertex.  The finite design-covariance proof can then be reused with
   this restricted kernel.
-* Instrumental variables / 2SLS sandwich.  Add an instrument matrix/vector and a
-  first-stage projection `P_Z`.  The first target is the 2SLS estimation-error
-  identity, analogous to `ObservationLevel.betaHat_error`, followed by the 2SLS
-  sandwich variance.
+* Instrumental variables / 2SLS is implemented in `InstrumentalVariables` for
+  a finite instrument matrix, a supplied `(Z'Z)⁻¹` weight, and the first-stage
+  projection `P_Z`.  It includes the exact estimation-error identity, the
+  observation-space covariance sandwich, and its expanded instrument-space
+  form.  The stochastic first-stage case is implemented in `StochasticIV`:
+  with assignment-state-dependent instruments `Z`, weights `W`, and treatments
+  `D`, the 2SLS error remains linear in the structural residual and its finite-
+  design variance uses the normalized projected regressor
+  `(P_Z D) / (D' P_Z D)` with sandwich scale `1`.
 * Growing covariance dimensions.  Replace the fixed finite coordinate type
   `alpha` with a sequence `alpha : Nat -> Type _` equipped with
   `[forall n, Fintype (alpha n)]`.  This requires triangular-array convergence,
@@ -4216,9 +5458,10 @@ formalization.
   effects or a conditional-independence assignment mechanism before applying the
   design covariance kernel.
 
-The immediate proof gaps for the current continuous-treatment CCV result remain:
-an appropriate non-iid or cluster/block CLT for the treatment-design score, and
-consistency of the concrete covariance numerator for the intended DiD estimator.
+The remaining proof gap for the current continuous-treatment CCV result is
+an appropriate non-iid or cluster/block CLT for the treatment-design score.
+The concrete covariance numerator consistency result for the iid
+assignment-kernel design is now formalized in `IIDAssignmentKernel` above.
 -/
 
 end Asymptotics
